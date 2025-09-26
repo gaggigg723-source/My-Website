@@ -1,18 +1,188 @@
-# This .gitignore is appropriate for repositories deployed to GitHub Pages and using
-# a Gemfile as specified at https://github.com/github/pages-gem#conventional
+<!doctype html>
+<html lang="my">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Myanmar Interactive Map (Leaflet + OSM)</title>
 
-# Basic Jekyll gitignores (synchronize to Jekyll.gitignore)
-_site/
-.sass-cache/
-.jekyll-cache/
-.jekyll-metadata
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-sA+e2Gg7r7X2bWf2s4q1n6a0qQb2s1sV6f5FvXuPjV0=" crossorigin=""/>
+  <style>
+    html,body,#map { height:100%; margin:0; padding:0; font-family: system-ui, "Noto Sans Myanmar", sans-serif; }
+    .top-right-controls {
+      position: absolute; top: 10px; right: 10px; z-index: 1000;
+      display:flex; gap:8px;
+    }
+    .btn {
+      background:#fff; border:1px solid #999; padding:8px 10px; border-radius:6px;
+      box-shadow:0 1px 3px rgba(0,0,0,0.15); cursor:pointer;
+    }
+    .btn.active { background:#2b8aef; color:#fff; border-color: #1671d9; }
+    .info-panel {
+      position: absolute; left:10px; bottom:10px; z-index:1000;
+      background: rgba(255,255,255,0.95); padding:10px; border-radius:6px; max-width:320px;
+      box-shadow:0 2px 6px rgba(0,0,0,0.15);
+    }
+    .township-label { font-weight:700; margin-bottom:6px; }
+    .place-item { margin-bottom:8px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
 
-# Additional Ruby/bundler ignore for when you run: bundle install
-/vendor
+  <div class="top-right-controls">
+    <button id="btnPlaces" class="btn">Places to visit</button>
+    <button id="btnTownships" class="btn">Show Townships</button>
+    <button id="btnRoads" class="btn">Show Roads</button>
+  </div>
 
-# Specific ignore for GitHub Pages
-# GitHub Pages will always use its own deployed version of pages-gem 
-# This means GitHub Pages will NOT use your Gemfile.lock and therefore it is
-# counterproductive to check this file into the repository.
-# Details at https://github.com/github/pages-gem/issues/768
-Gemfile.lock
+  <div class="info-panel" id="infoPanel">
+    <div class="township-label">Info</div>
+    <div id="infoContent">Click a township, road or place marker for details.</div>
+  </div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-o9N1j8b3cG6m3Qv1+6V5M0q1e3Kk6c4q2rY0/0R2sKk=" crossorigin=""></script>
+
+  <script>
+  // --- Basic map setup centered on Myanmar ---
+  const map = L.map('map', { zoomControl: true }).setView([21.9162, 95.9560], 6);
+
+  // Tile layer (OpenStreetMap standard tiles)
+  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19
+  }).addTo(map);
+
+  // Layers
+  let townshipLayer = null;
+  let roadsLayer = null;
+  const placesLayerGroup = L.layerGroup();
+
+  // Info panel update helper
+  function setInfo(html) {
+    document.getElementById('infoContent').innerHTML = html;
+  }
+
+  // --- Load townships GeoJSON (download from MIMU / place as townships.geojson) ---
+  async function loadTownships() {
+    if (townshipLayer) return map.addLayer(townshipLayer);
+    try {
+      const res = await fetch('townships.geojson'); // <- put the file in same folder
+      const geojson = await res.json();
+      townshipLayer = L.geoJSON(geojson, {
+        style: function(feature) {
+          return {
+            color: '#ff7800',
+            weight: 1,
+            fillOpacity: 0.02
+          };
+        },
+        onEachFeature: function(feature, layer) {
+          // Try common property names for township name
+          const name = feature.properties?.NAME || feature.properties?.NAME_3 || feature.properties?.ADM3_EN || feature.properties?.township || 'Unknown';
+          layer.on('click', function() {
+            const props = feature.properties || {};
+            const html = `<b>Township:</b> ${name}<br>
+                          <b>Properties:</b> ${Object.keys(props).map(k => `<div>${k}: ${props[k]}</div>`).join('')}`;
+            setInfo(html);
+            map.fitBounds(layer.getBounds(), { maxZoom: 12 });
+          });
+          layer.on('mouseover', function() { layer.setStyle({ weight:2, fillOpacity:0.08 }); });
+          layer.on('mouseout', function() { layer.setStyle({ weight:1, fillOpacity:0.02 }); });
+        }
+      }).addTo(map);
+    } catch(err) {
+      console.error('townships.geojson load error', err);
+      setInfo('Failed to load townships.geojson. Download MIMU township GeoJSON and place it beside this HTML file.');
+    }
+  }
+
+  // --- (Optional) load roads geojson if you have roads.geojson extracted from OSM ---
+  async function loadRoads() {
+    if (roadsLayer) return map.addLayer(roadsLayer);
+    try {
+      const res = await fetch('roads.geojson'); // optional: big file
+      const geojson = await res.json();
+      roadsLayer = L.geoJSON(geojson, {
+        style: function(feature) {
+          // make trunk/primary roads thicker if tag exists
+          const t = feature.properties?.highway || '';
+          const weight = (t === 'trunk' || t === 'primary') ? 3 : 1.2;
+          return { color: '#1565C0', weight: weight, opacity:0.85 };
+        },
+        onEachFeature: function(feature, layer) {
+          const name = feature.properties?.name || '(unnamed road)';
+          layer.bindPopup(`<b>Road:</b> ${name}<br><b>Highway tag:</b> ${feature.properties?.highway || 'N/A'}`);
+        }
+      }).addTo(map);
+    } catch(err) {
+      console.error('roads.geojson load error', err);
+      setInfo('Failed to load roads.geojson. You can export OSM roads (e.g., via Geofabrik) and place roads.geojson here.');
+    }
+  }
+
+  // --- Places to visit: sample GeoJSON embedded (you can replace / extend with your own places.json) ---
+  const samplePlaces = {
+    "type": "FeatureCollection",
+    "features": [
+      {"type":"Feature","properties":{"name":"Shwedagon Pagoda","city":"Yangon","guide":"Historic pagoda, best at sunset."},"geometry":{"type":"Point","coordinates":[96.1499,16.7985]}},
+      {"type":"Feature","properties":{"name":"Bagan Temples","city":"Bagan","guide":"Temple complex — bring walking shoes."},"geometry":{"type":"Point","coordinates":[94.8585,21.1717]}},
+      {"type":"Feature","properties":{"name":"Inle Lake","city":"Nyaung Shwe","guide":"Boat tours & floating gardens."},"geometry":{"type":"Point","coordinates":[96.9257,20.5770]}},
+      {"type":"Feature","properties":{"name":"Mandalay Hill","city":"Mandalay","guide":"Panoramic city views; climb at sunrise."},"geometry":{"type":"Point","coordinates":[96.1063,21.9959]}}
+    ]
+  };
+
+  let placesShown = false;
+  function togglePlaces() {
+    if (placesShown) {
+      placesLayerGroup.clearLayers();
+      placesShown = false;
+      document.getElementById('btnPlaces').classList.remove('active');
+      setInfo('Places hidden.');
+      return;
+    }
+    document.getElementById('btnPlaces').classList.add('active');
+    // add markers
+    samplePlaces.features.forEach(f => {
+      const coords = [f.geometry.coordinates[1], f.geometry.coordinates[0]];
+      const marker = L.marker(coords);
+      const popupHtml = `<b>${f.properties.name}</b><br>${f.properties.city || ''}<br><i>${f.properties.guide || ''}</i>
+        <br><button onclick="routeTo(${coords[0]},${coords[1]})">Route here</button>`;
+      marker.bindPopup(popupHtml);
+      marker.on('click', () => {
+        setInfo(`<b>${f.properties.name}</b><br>${f.properties.city || ''}<br>${f.properties.guide || ''}`);
+      });
+      placesLayerGroup.addLayer(marker);
+    });
+    placesLayerGroup.addTo(map);
+    placesShown = true;
+  }
+
+  // --- Basic route stub (needs routing server or external API) ---
+  function routeTo(lat, lng) {
+    alert('Routing requires a routing service (OSRM / GraphHopper / Mapbox Directions).\\nYou can set up OSRM or use a hosted API and then call it here to draw a polyline.');
+    // Example: call your routing API, then draw polyline on map
+  }
+
+  // --- Buttons ---
+  document.getElementById('btnPlaces').addEventListener('click', togglePlaces);
+  document.getElementById('btnTownships').addEventListener('click', function(){
+    this.classList.toggle('active');
+    if (townshipLayer && map.hasLayer(townshipLayer)) map.removeLayer(townshipLayer);
+    else loadTownships();
+  });
+  document.getElementById('btnRoads').addEventListener('click', function(){
+    this.classList.toggle('active');
+    if (roadsLayer && map.hasLayer(roadsLayer)) map.removeLayer(roadsLayer);
+    else loadRoads();
+  });
+
+  // initial info
+  setInfo('Map ready. Click "Show Townships" to load township boundaries (townships.geojson).');
+
+  </script>
+</body>
+</html>
